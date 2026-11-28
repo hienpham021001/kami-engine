@@ -10,6 +10,7 @@ jobs:
           cmake -S . -B build/host && cmake --build build/host -j
           ./build/host/kami_test tools/ref_d9.txt
           ./build/host/kami_test tools/ref_rep.txt
+          ./build/host/kami_mt tools/ref_d9.txt 300
       - name: Build .so cho Android
         run: |
           for ABI in arm64-v8a armeabi-v7a; do
