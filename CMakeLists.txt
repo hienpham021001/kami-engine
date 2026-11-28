@@ -14,5 +14,7 @@ if(ANDROID)
   target_link_options(kamiengine PRIVATE -Wl,-z,max-page-size=16384 -Wl,--gc-sections)
 else()
   add_executable(kami_test engine.cpp test_main.cpp)
+  # test so khop tung nut voi JS can TT 2^20 nhu ban JS
+  target_compile_definitions(kami_test PRIVATE KAMI_TT_BITS=20)
   add_executable(kami_bench engine.cpp bench.cpp)
 endif()

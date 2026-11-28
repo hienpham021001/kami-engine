@@ -108,7 +108,10 @@ const double LZM=200;
 double evL(double al,double be){if(OPA==0&&OPB==0){double tt=att>=12?1:att/12.0,e=mat+matD*tt,s0=STM==0?e:-e;if(s0-LZM>=be||s0+LZM<=al)return s0;}return evS(false);}
 
 // ---- transposition table
-const int TTS=1<<20,TTM=TTS-1; int32_t TT[TTS*4]; int age=0;
+#ifndef KAMI_TT_BITS
+#define KAMI_TT_BITS 21   // 2^21 muc x 16 byte = 32MB (ban JS goc: 20 bit = 16MB)
+#endif
+const int TTS=1<<KAMI_TT_BITS,TTM=TTS-1; int32_t TT[TTS*4]; int age=0;
 int ttFind(int32_t h1,int32_t h2){int i=(h1&TTM&~1)<<2;if(TT[i+3]!=0&&TT[i]==h1&&TT[i+1]==h2)return i;int j=i+4;if(TT[j+3]!=0&&TT[j]==h1&&TT[j+1]==h2)return j;return -1;}
 inline uint32_t U(int32_t x){return (uint32_t)x;}
 void ttStore(int32_t h1,int32_t h2,int d,int flag,double v,int mv){
