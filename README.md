@@ -36,3 +36,19 @@ int fr=KamiEngine.fromRow(r.move), fc=KamiEngine.fromCol(r.move), tr=KamiEngine.
 
 ## Khôi phục kiểm thử so với JS
 `node tools/gen_ref.js 9` (cần `tools/eng.js`) sinh `ref.txt`; `./kami_test ref.txt` so sánh.
+
+
+## Cap nhat (v2)
+- Bang bam (TT) 16MB -> 32MB (`KAMI_TT_BITS=21`). Ban test so khop voi JS bien dich voi 20 bit nen van khop tung nut.
+- `KamiEngine.java`: luong engine rieng (stack 16MB) + ponder 4 ung vien (`PONDER_N`), `ponderStart/ponderCancel/abortAll/ponderTake`.
+- Tran depth ban native: do sau goc + 30 (toi da 48): 40/42/44/46 cho 4 muc do kho. Thoi gian (cap 10/12/14/16s, quy tac 0.85) la gioi han that su. Nut Goi y giu tran depth goc.
+- `deep_test.cpp`: kiem tra an toan o depth 48 duoi ASAN/UBSAN (da chay sach, depth 47 o tan cuoc).
+
+
+## Cap nhat (v3) - Lazy SMP da luong
+- `engine.cpp` viet lai theo `struct Worker` (moi luong 1 ban co/heuristic/cache rieng) + TT dung chung khong khoa (XOR kiem tra toan ven).
+- `setThreads(n)`: n luong, luong phu bo qua do sau kieu Stockfish, chi de lam day TT; luong chinh quyet dinh nuoc di
+  (lay ket qua luong phu chi khi no hoan tat do sau lon hon). Mac dinh 1 luong => van khop tung nut voi ban JS.
+- Java: `KamiEngine.setThreads()`, `defaultThreads()` = min(4, so nhan - 1); ponder chi dung mot nua so luong.
+- Kiem thu: `mt_test.cpp` (hop le, stop() kip thoi, lap lai), da chay sach duoi ThreadSanitizer va ASAN; 1 luong van khop JS.
+- Thoi gian moi muc: 8/10/12/14 giay; log hien thi `do sau/giay` (vd 14/8s).

@@ -15,7 +15,10 @@ void   init();
 void   setFlags(int nd, int x, int open, int xs);      // -1 = giu nguyen
 void   ttClear();
 void   clearHeur();
-void   stop();                                         // goi tu thread khac de dung search
+void   stop();
+void   setThreads(int n);   // so luong tim kiem (Lazy SMP). Mac dinh 1 (khop tung nut voi ban JS)
+int    getThreads();
+void   setTrace(void (*cb)(int depth,double score,double ms,double nodes)); // goi sau moi do sau hoan tat (luong chinh)                                         // goi tu thread khac de dung search
 Result search(const char* b90, bool red, const int* moves, const int* pen, int n,
               int maxD, int capMs, int d0, int hmv, double hsc, int ply, const Rep* rep);
 bool   moveSafe(const char* b90, bool red, int mv, int capMs, int ply, const Rep* rep);

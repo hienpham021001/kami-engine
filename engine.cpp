@@ -5,6 +5,8 @@
 #include <cstring>
 #include <algorithm>
 #include <vector>
+#include <thread>
+#include <memory>
 #include "tables.inc"
 
 namespace kami {
@@ -15,15 +17,64 @@ const int16_t* const ADT_[2]={ADT0,ADT1}; const uint8_t* const ADC_[2]={ADC0,ADC
 const int16_t* const KGT_[2]={KGT0,KGT1}; const uint8_t* const KGC_[2]={KGC0,KGC1};
 const int16_t* const PWT_[2]={PWT0,PWT1}; const uint8_t* const PWC_[2]={PWC0,PWC1};
 
-int8_t B[90], PL[32], PI[90], PN[2], PCN[16], kingSq[2];
-int32_t H1=0,H2=0; double mat=0,matD=0,mat2=0; int att=0, STM=0;
-int8_t uCap[MAXP]; int32_t uH1[MAXP],uH2[MAXP]; double uMat[MAXP],uMat2[MAXP],uMatD[MAXP]; int8_t uAtt[MAXP];
-int32_t MVS[MAXP*MS], SCS[MAXP*MS], HT[16*90], KL[MAXP*2], QL[MAXP*64];
-int KL0=0,KL1=0;
-double OPA=0,OPB=0; int XON=1,OPEN_ON=1,XS=1;
 
 inline int32_t i32(double v){ return (int32_t)v; }   // = JS ToInt32 cho gia tri trong khoang
+inline uint32_t U(int32_t x){return (uint32_t)x;}
+const int ECS=1<<17,ECM=ECS-1;
+const double LZM=200;
+const int FUTM[4]={0,80,150,220},LMPT[4]={0,10,16,24};
+const int QMAXD=12,QRECD=5,QCHKD=6; const double QDELTA=120;
+#define SELSORT(o,n,i) {int bi=i,bs=SCS[o+i];for(int j=i+1;j<n;j++)if(SCS[o+j]>bs){bs=SCS[o+j];bi=j;} \
+  if(bi!=i){int tm=MVS[o+bi],ts=SCS[o+bi];MVS[o+bi]=MVS[o+i];SCS[o+bi]=SCS[o+i];MVS[o+i]=tm;SCS[o+i]=ts;}}
 
+// ---- trang thai dung chung giua cac luong
+std::atomic<bool> g_stop(false);    // dung tu ben ngoai (Java stop())
+std::atomic<bool> g_hstop(false);   // luong chinh xong => ra lenh dung cac luong phu
+int ND=0; int XON=1,OPEN_ON=1,XS=1; int8_t CODE[128];
+int age=0;
+int g_threads=1;
+void (*g_trace)(int,double,double,double)=nullptr;
+inline int64_t nowMs(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+
+// ---- transposition table dung chung, khong khoa (lock-less):
+// moi muc 4 so nguyen: [0]=h1^mv^dat (kiem tra toan ven), [1]=h2, [2]=nuoc, [3]=du lieu.
+// Muc bi ghi do dang (luong khac ghi) se khong qua duoc kiem tra => coi nhu khong co.
+#ifndef KAMI_TT_BITS
+#define KAMI_TT_BITS 21   // 2^21 muc x 16 byte = 32MB (ban JS goc: 20 bit = 16MB)
+#endif
+const int TTS=1<<KAMI_TT_BITS,TTM=TTS-1;
+std::atomic<int32_t> TT[TTS*4];
+inline int32_t TL(int i){return TT[i].load(std::memory_order_relaxed);}
+inline void TS(int i,int32_t v){TT[i].store(v,std::memory_order_relaxed);}
+bool ttProbe(int32_t h1,int32_t h2,int32_t&mv,int32_t&dat){
+  int i=(h1&TTM&~1)<<2;
+  for(int w=0;w<2;w++,i+=4){int32_t d=TL(i+3);if(d==0)continue;int32_t m=TL(i+2);if((TL(i)^m^d)==h1&&TL(i+1)==h2){mv=m;dat=d;return true;}}
+  return false;}
+void ttStore(int32_t h1,int32_t h2,int d,int flag,double v,int mv){
+  int i=(h1&TTM&~1)<<2,j=i+4,k=-1;bool same=false;
+  int32_t di=TL(i+3),mi=TL(i+2),dj=TL(j+3),mj=TL(j+2);
+  if(di!=0&&(TL(i)^mi^di)==h1&&TL(i+1)==h2){k=i;same=true;}
+  else if(dj!=0&&(TL(j)^mj^dj)==h1&&TL(j+1)==h2){k=j;same=true;}
+  else{int si=di==0?-9999:(int)((U(di)>>17)&127)-((((age-(int)(U(di)>>27))&31))<<2),sj=dj==0?-9999:(int)((U(dj)>>17)&127)-((((age-(int)(U(dj)>>27))&31))<<2);k=si<=sj?i:j;}
+  int32_t mo=TL(k+3),oldmv=TL(k+2);
+  if(same&&(int)((U(mo)>>17)&127)>d&&flag!=0&&((age-(int)(U(mo)>>27))&31)==0){if(mv&&!oldmv){TS(k+2,mv);TS(k,h1^mv^mo);}return;}
+  uint32_t dd=d<0?0:d>127?127:d;
+  int32_t dat=(int32_t)((uint32_t)(i32(v)+50000)|(dd<<17)|((uint32_t)((flag+1)&7)<<24)|((uint32_t)age<<27));
+  int32_t mvw=(mv||!same)?mv:oldmv;
+  TS(k+2,mvw);TS(k+3,dat);TS(k+1,h2);TS(k,h1^mvw^dat);}
+void ttWipe(){for(int i=0;i<TTS*4;i++)TS(i,0);}
+
+// Ky nang bo qua do sau cho luong phu (Lazy SMP kieu Stockfish)
+const int SKS[20]={1,1,2,2,2,2,3,3,3,3,3,3,4,4,4,4,4,4,4,4},SKP[20]={0,1,0,1,2,3,0,1,2,3,4,5,0,1,2,3,4,5,6,7};
+
+// ---- moi luong tim kiem co mot Worker rieng (ban co, lich su, heuristic, cache danh gia)
+struct Worker {
+  int8_t B[90], PL[32], PI[90], PN[2], PCN[16], kingSq[2];
+  int32_t H1=0,H2=0; double mat=0,matD=0,mat2=0; int att=0, STM=0;
+  int8_t uCap[MAXP]; int32_t uH1[MAXP],uH2[MAXP]; double uMat[MAXP],uMat2[MAXP],uMatD[MAXP]; int8_t uAtt[MAXP];
+  int32_t MVS[MAXP*MS], SCS[MAXP*MS], HT[16*90], KL[MAXP*2], QL[MAXP*64];
+  int KL0=0,KL1=0;
+  double OPA=0,OPB=0;
 void mk(int m,int ply){
   int f=m&127,t=m>>7,pc=B[f],cp=B[t],s=pc>>3,pk=pc*90; double sg=s?-1:1;
   uCap[ply]=cp;uH1[ply]=H1;uH2[ply]=H2;uMat[ply]=mat;uMatD[ply]=matD;uAtt[ply]=att;uMat2[ply]=mat2;
@@ -99,39 +150,17 @@ double evalRed(){
   double fin=sc+mob*(0.22+0.28*(1-OPA));
   if(OPA==0&&OPB==0){int ra=PCN[1]+PCN[2]+PCN[6],ba=PCN[9]+PCN[10]+PCN[14];if(fin>0&&ra==0)fin*=0.3;else if(fin<0&&ba==0)fin*=0.3;}
   return fin;}
-const int ECS=1<<17,ECM=ECS-1; int32_t EC1[ECS],EC2[ECS]; double ECV[ECS];
+int32_t EC1[ECS],EC2[ECS]; double ECV[ECS];
 void ecClear(){memset(EC1,0,sizeof EC1);memset(EC2,0,sizeof EC2);}
 double evC(){int i=H1&ECM;if(EC1[i]==H1&&EC2[i]==H2&&H2!=0)return ECV[i];double v=evalRed();EC1[i]=H1;EC2[i]=H2;ECV[i]=v;return v;}
 double evS(bool chk){double e=XON?evC():evalRed();if(STM==0){if(chk)e-=80;return e;}if(chk)e+=80;return -e;}
 double fastS(){double tt=att>=12?1:att/12.0,e=mat+matD*tt;return STM==0?e:-e;}
-const double LZM=200;
 double evL(double al,double be){if(OPA==0&&OPB==0){double tt=att>=12?1:att/12.0,e=mat+matD*tt,s0=STM==0?e:-e;if(s0-LZM>=be||s0+LZM<=al)return s0;}return evS(false);}
-
-// ---- transposition table
-#ifndef KAMI_TT_BITS
-#define KAMI_TT_BITS 21   // 2^21 muc x 16 byte = 32MB (ban JS goc: 20 bit = 16MB)
-#endif
-const int TTS=1<<KAMI_TT_BITS,TTM=TTS-1; int32_t TT[TTS*4]; int age=0;
-int ttFind(int32_t h1,int32_t h2){int i=(h1&TTM&~1)<<2;if(TT[i+3]!=0&&TT[i]==h1&&TT[i+1]==h2)return i;int j=i+4;if(TT[j+3]!=0&&TT[j]==h1&&TT[j+1]==h2)return j;return -1;}
-inline uint32_t U(int32_t x){return (uint32_t)x;}
-void ttStore(int32_t h1,int32_t h2,int d,int flag,double v,int mv){
-  int i=(h1&TTM&~1)<<2,j=i+4,k=-1;bool same=false;int32_t mi=TT[i+3],mj=TT[j+3];
-  if(mi!=0&&TT[i]==h1&&TT[i+1]==h2){k=i;same=true;}else if(mj!=0&&TT[j]==h1&&TT[j+1]==h2){k=j;same=true;}
-  else{int si=mi==0?-9999:(int)((U(mi)>>17)&127)-((((age-(int)(U(mi)>>27))&31))<<2),sj=mj==0?-9999:(int)((U(mj)>>17)&127)-((((age-(int)(U(mj)>>27))&31))<<2);k=si<=sj?i:j;}
-  int32_t mo=TT[k+3];
-  if(same&&(int)((U(mo)>>17)&127)>d&&flag!=0&&((age-(int)(U(mo)>>27))&31)==0){if(mv&&!TT[k+2])TT[k+2]=mv;return;}
-  TT[k]=h1;TT[k+1]=h2;
-  uint32_t dd=d<0?0:d>127?127:d;
-  TT[k+3]=(int32_t)((uint32_t)(i32(v)+50000)|(dd<<17)|((uint32_t)((flag+1)&7)<<24)|((uint32_t)age<<27));
-  if(mv||!same)TT[k+2]=mv;}
-
-// ---- search
-int64_t NC=0,T0=0,CAP=5000; bool ABORT=false; int capf=0,RN0=0; bool REPON=false; std::atomic<bool> g_stop(false);
+int64_t NC=0,T0=0,CAP=5000; bool ABORT=false; int capf=0,RN0=0; bool REPON=false;
 int32_t RCL[1200];
 // rep arrays (copy of caller's)
 int32_t _RH[1100],_RH2[1100]; uint8_t _RCH[1100],_RCP[1100]; int _REPN=0; bool _REPON=false;
 int g_ply=0;
-inline int64_t nowMs(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
 bool repChk(int ix,int32_t h1,int32_t h2,bool chk,double&out){
   if(RCL[ix]==ix)return false;
   int kmin=RCL[ix];if(ix-64>kmin)kmin=ix-64;if(kmin<0)kmin=0;
@@ -140,11 +169,8 @@ bool repChk(int ix,int32_t h1,int32_t h2,bool chk,double&out){
       for(int x=k+1;x<=ix;x++){int ck=(x==ix)?(chk?1:0):_RCH[x];if(((ix-x)&1)==0){if(!ck)xIn=false;}else{if(!ck)yIn=false;}}
       if(xIn&&!yIn){out=MV-(ix-RN0)-1;return true;}if(yIn&&!xIn){out=-(double)(MV-(ix-RN0));return true;}out=0;return true;}}
   return false;}
-const int FUTM[4]={0,80,150,220},LMPT[4]={0,10,16,24};
-const int QMAXD=12,QRECD=5,QCHKD=6; const double QDELTA=120;
-#define SELSORT(o,n,i) {int bi=i,bs=SCS[o+i];for(int j=i+1;j<n;j++)if(SCS[o+j]>bs){bs=SCS[o+j];bi=j;} \
-  if(bi!=i){int tm=MVS[o+bi],ts=SCS[o+bi];MVS[o+bi]=MVS[o+i];SCS[o+bi]=SCS[o+i];MVS[o+i]=tm;SCS[o+i]=ts;}}
-inline bool tick(){ if((++NC&1023)==0&&(nowMs()-T0>CAP||g_stop.load(std::memory_order_relaxed))){ABORT=true;return true;}return false;}
+bool isHelper=false;
+inline bool tick(){ if((++NC&1023)==0&&(nowMs()-T0>CAP||g_stop.load(std::memory_order_relaxed)||(isHelper&&g_hstop.load(std::memory_order_relaxed)))){ABORT=true;return true;}return false;}
 double qs(double al,double be,int ply,int qd,bool chk,int lt){
   if(ABORT)return 0; if(tick())return 0;
   if(ply>=MAXP-2)return evS(chk);
@@ -182,8 +208,8 @@ double ns(int d,double al,double be,int ply,bool nok,bool chk,int ext){
   if(ABORT)return 0; if(tick())return 0;
   int32_t h1=H1,h2=H2;int s=STM;bool pv=(be-al)>1;int cf=capf;
   if(_REPON&&ply>0){int ix=RN0+ply;_RH[ix]=h1;_RH2[ix]=h2;_RCP[ix]=cf;_RCH[ix]=chk?1:0;RCL[ix]=cf?ix:RCL[ix-1];double rs;if(repChk(ix,h1,h2,chk,rs))return rs;}
-  int ti=ttFind(h1,h2),ttm=0;
-  if(ti>=0){ttm=TT[ti+2];uint32_t mm=U(TT[ti+3]);if((int)((mm>>17)&127)>=d){int f=(int)((mm>>24)&7)-1;double v=(int)(mm&131071)-50000;if(f==0)return v;if(f==1&&v>=be)return v;if(f==2&&v<=al)return v;}}
+  int32_t ttm=0,tdat=0;
+  if(ttProbe(h1,h2,ttm,tdat)){uint32_t mm=U(tdat);if((int)((mm>>17)&127)>=d){int f=(int)((mm>>24)&7)-1;double v=(int)(mm&131071)-50000;if(f==0)return v;if(f==1&&v>=be)return v;if(f==2&&v<=al)return v;}}
   if(al<-(MV-ply))al=-(MV-ply);if(be>MV-ply-1)be=MV-ply-1;if(al>=be)return al;
   if(ply>=MAXSPLY)return evS(chk);
   if(chk&&ext<4){d++;ext++;}
@@ -202,7 +228,7 @@ double ns(int d,double al,double be,int ply,bool nok,bool chk,int ext){
   if(!chk&&nok&&d==1){if(sEv==-99999)sEv=evS(false);double rz=sEv+30;if(rz<be){double q=qs(al,be,ply,0,false,-1);return q>rz?q:rz;}}
   if(ttm==0&&d>=(pv?4:8)){
     capf=cf;ns(d-2,al,be,ply,false,chk,ext);if(ABORT)return 0;
-    ti=ttFind(h1,h2);if(ti>=0)ttm=TT[ti+2];}
+    {int32_t m2=0,d2=0;if(ttProbe(h1,h2,m2,d2))ttm=m2;}}
   int o=ply*MS,n=gen(ply,false);
   if(ttm){for(int i=0;i<n;i++)if(MVS[o+i]==ttm){SCS[o+i]=2000000;break;}}
   bool doFut=false;
@@ -239,7 +265,6 @@ double ns(int d,double al,double be,int ply,bool nok,bool chk,int ext){
   else if(bm)ttStore(h1,h2,0,3,0,bm);
   return best;}
 
-int8_t CODE[128];
 void setup(const char*bd,bool red){
   memset(B,0,sizeof B);PN[0]=0;PN[1]=0;memset(PCN,0,sizeof PCN);kingSq[0]=-1;kingSq[1]=-1;
   mat=0;mat2=0;matD=0;att=0;H1=red?ZS1:0;H2=red?ZS2:0;STM=red?0:1;
@@ -250,85 +275,133 @@ void setup(const char*bd,bool red){
     if(t==1||t==2||t==6)att++;
     if(t==5)kingSq[s]=sq;}}
 void setPly(){double na=std::max(0.0,std::min(1.0,(22-g_ply)/22.0)),nb=std::max(0.0,std::min(1.0,(20-g_ply)/20.0));if(na!=OPA||nb!=OPB){OPA=na;OPB=nb;ecClear();}}
-int ND=0;
 void repPrep(){RN0=_REPN;REPON=_REPON;if(!_REPON)return;for(int j=0;j<=_REPN;j++)RCL[j]=_RCP[j]==1?j:(j>0?RCL[j-1]:0);}
-void rootInit(int cap){setPly();if(!ND)age=(age+1)&31;NC=0;T0=nowMs();CAP=cap;ABORT=false;capf=0;if(!ND)for(int i=0;i<16*90;i++)HT[i]>>=2;memset(KL,0,sizeof KL);repPrep();}
 void ctx(int ply,const Rep*rep){
   g_ply=ply;_REPON=false;_REPN=0;
   if(rep&&rep->n>=0&&rep->n<1090){_REPON=true;_REPN=rep->n;int n=rep->n+1;memcpy(_RH,rep->h1,n*4);memcpy(_RH2,rep->h2,n*4);memcpy(_RCH,rep->ch,n);memcpy(_RCP,rep->cp,n);}}
+  // ----- khoi tao mot lan tim kiem goc (khong tang 'age': ham search() tang truoc khi tao luong)
+  void rootInitT(int cap,int64_t t0){setPly();NC=0;T0=t0;CAP=cap;ABORT=false;capf=0;if(!ND)for(int i=0;i<16*90;i++)HT[i]>>=2;memset(KL,0,sizeof KL);repPrep();}
+  void rootInit(int cap){if(!ND)age=(age+1)&31;rootInitT(cap,nowMs());}   // dung cho moveSafe (1 luong)
+
+  struct RootIn { const char*bd; bool red; const int*moves; const int*pen; int n,maxD,capMs,d0,hmv; double hsc; int ply; const Rep*rep; int64_t t0; };
+  struct RootOut { int bestM=0,doneD=0; double bestS=0,nodes=0; bool only=false; };
+
+  // idx==0: luong chinh; idx>0: luong phu (cung tim goc, bo qua mot so do sau, chi de lam day TT)
+  void runRoot(const RootIn&I,int idx,RootOut&O){
+    isHelper=idx>0;
+    ctx(I.ply,I.rep);setup(I.bd,I.red);rootInitT(I.capMs,I.t0);
+    int n=I.n,maxD=I.maxD;
+    std::vector<int> rmv(n),rsv(n),rpv(n);int*rm=rmv.data(),*rs=rsv.data(),*rp=rpv.data();
+    for(int i=0;i<n;i++){rm[i]=I.moves[i];rp[i]=I.pen?I.pen[i]:0;int f=rm[i]&127,t=rm[i]>>7,pc=B[f],cp=B[t];
+      rs[i]=cp?100000+VALN[cp&7]*10-VALN[pc&7]:i32(PSTv[pc*90+t]-PSTv[pc*90+f]+CEN[t]);}
+    for(int i=1;i<n;i++){int m=rm[i],sc=rs[i],p=rp[i];int j=i-1;while(j>=0&&rs[j]<sc){rm[j+1]=rm[j];rs[j+1]=rs[j];rp[j+1]=rp[j];j--;}rm[j+1]=m;rs[j+1]=sc;rp[j+1]=p;}
+    bool hF=false;
+    if(I.hmv){int hi=-1;for(int i=0;i<n;i++)if(rm[i]==I.hmv){hi=i;hF=true;break;}
+      if(hi>0){int m=rm[hi],p=rp[hi];for(int j=hi;j>0;j--){rm[j]=rm[j-1];rs[j]=rs[j-1];rp[j]=rp[j-1];}rm[0]=m;rs[0]=2000000;rp[0]=p;}else if(hi==0)rs[0]=2000000;}
+    int bestM=n?rm[0]:0,doneD=0;double bestS=0,prev=(hF?I.hsc:0);
+    if(n==1){O.bestM=rm[0];O.doneD=0;O.bestS=0;O.nodes=0;O.only=true;return;}
+    for(int d=(I.d0>1&&hF?std::max(1,I.d0-3):1);d<=maxD;d++){
+      int64_t el=nowMs()-T0;
+      if(d>2&&el>CAP*0.85)break;
+      if(isHelper){int q=(idx-1)%20;if(((d+SKP[q])/SKS[q])%2)continue;}
+      double al=-INF,be=INF;
+      if(d>=5){al=prev-35;be=prev+35;}
+      bool finished=false,okPart=false;double itBest=-INF;int itBM=0;
+      for(int att2=0;att2<4;att2++){
+        double a=al;itBest=-INF;itBM=0;bool failHigh=false,firstDone=false;
+        for(int i=0;i<n;i++){
+          int m=rm[i],t=m>>7,cp=B[t];double pn=rp[i];
+          mk(m,0);
+          if(inChk(STM^1)){um(m,0);rs[i]=-INF;continue;}
+          bool gc=inChk(STM);
+          capf=cp?1:0;
+          double v;
+          if(!firstDone){v=-ns(d-1,-(be+pn),-(a+pn),1,true,gc,0)-pn;}
+          else{v=-ns(d-1,-(a+pn)-1,-(a+pn),1,true,gc,0)-pn;if(!ABORT&&v>a+1e-6){capf=cp?1:0;v=-ns(d-1,-(be+pn),-(a+pn),1,true,gc,0)-pn;}}
+          um(m,0);
+          if(ABORT)break;
+          firstDone=true;rs[i]=i32(v);
+          if(v>itBest+1e-6){itBest=v;itBM=m;}
+          if(v>a+1e-6){a=v;if(a>=be){failHigh=true;break;}}}
+        if(ABORT){okPart=firstDone&&itBM!=0&&itBest>al;break;}
+        if(itBest<=al&&al>-INF){al=-INF;continue;}
+        if(failHigh||(itBest>=be&&be<INF)){be=INF;continue;}
+        finished=true;break;}
+      if(ABORT){if(okPart){bestM=itBM;bestS=itBest;}break;}
+      if(!finished)break;
+      bestM=itBM;bestS=itBest;prev=itBest;doneD=d;
+      if(idx==0&&g_trace)g_trace(d,itBest,(double)(nowMs()-T0),(double)NC);
+      int bi=-1;for(int i=0;i<n;i++)if(rm[i]==itBM){bi=i;break;}
+      if(bi>0){int m=rm[bi],p=rp[bi];for(int j=bi;j>0;j--){rm[j]=rm[j-1];rs[j]=rs[j-1];rp[j]=rp[j-1];}rm[0]=m;rs[0]=2000000;rp[0]=p;}
+      else if(bi==0){rs[0]=2000000;}
+      for(int i=1;i<n;i++){if(rs[i]>=2000000)rs[i]=1999999;}
+      if(bestS>MV-200)break;}
+    O.bestM=bestM;O.doneD=doneD;O.bestS=bestS;O.nodes=(double)NC;O.only=false;}
+
+  // ----- cac ham phu tro (giu nguyen thuat toan ban JS)
+  bool moveSafeImpl(const char*bd,bool red,int mvI,int capMs,int ply,const Rep*rep){
+    ctx(ply,rep);setup(bd,red);rootInit(capMs);
+    const int D=4;const double T=100;
+    auto sOf=[&](int m,double al,double be,bool&ok)->double{int t=m>>7,cp=B[t];mk(m,0);if(inChk(STM^1)){um(m,0);ok=false;return 0;}bool gc=inChk(STM);capf=cp?1:0;double v=-ns(D-1,-be,-al,1,true,gc,0);um(m,0);ok=true;return v;};
+    bool ok;double sc=sOf(mvI,-INF,INF,ok);
+    if(ABORT||!ok)return true;
+    int n=gen(0,false);std::vector<int> list(MVS,MVS+n);
+    for(int m:list){if(m==mvI)continue;bool ok2;double v=sOf(m,sc+T-1,sc+T,ok2);if(ABORT)return true;if(ok2&&v>=sc+T)return false;}
+    return true;}
+  int ponderMoveImpl(const char*bd,bool red,int mi){
+    setup(bd,red);mk(mi,0);int32_t pm=0,pd=0;ttProbe(H1,H2,pm,pd);int out=0;
+    if(pm){int n=gen(1,false),s=STM;for(int i=0;i<n;i++){if(MVS[MS+i]==pm){mk(pm,1);bool bad=inChk(s);um(pm,1);if(!bad)out=pm;break;}}}
+    um(mi,0);return out;}
+  int legalImpl(const char*bd,bool red,int*out){setup(bd,red);int n=gen(0,false),s=STM,c=0;for(int i=0;i<n;i++){int m=MVS[i];mk(m,0);if(!inChk(s))out[c++]=m;um(m,0);}return c;}
+  uint64_t perftRec(int d,int ply){if(d==0)return 1;int n=gen(ply,false);uint64_t c=0;int s=STM;for(int i=0;i<n;i++){int m=MVS[ply*MS+i];mk(m,ply);if(!inChk(s))c+=perftRec(d-1,ply+1);um(m,ply);}return c;}
+  uint64_t perftImpl(const char*bd,bool red,int d){setup(bd,red);return perftRec(d,0);}
+  double evalPosImpl(const char*bd,bool red,int ply,int chk){g_ply=ply;setup(bd,red);setPly();return evS(chk<0?inChk(STM):chk!=0);}
+  double evalRedAtImpl(const char*bd,int ply){setup(bd,true);OPA=std::max(0.0,std::min(1.0,(22-ply)/22.0));OPB=std::max(0.0,std::min(1.0,(20-ply)/20.0));return evalRed();}
+  void posInfoImpl(const char*bd,bool red,int32_t*h1,int32_t*h2,int*chk){setup(bd,red);*h1=H1;*h2=H2;*chk=inChk(STM)?1:0;}
+  double evalBaseImpl(const char*bd,bool red,int ply,int chk){g_ply=ply;setup(bd,red);setPly();int sv=XON;XON=0;double e=evS(chk<0?inChk(STM):chk!=0);XON=sv;return e;}
+  void clearHeurW(){memset(HT,0,sizeof HT);memset(KL,0,sizeof KL);}
+};
+
+Worker* W0=nullptr;
+std::vector<Worker*> HW;           // luong phu (tao khi can)
+Worker& W(){ if(!W0) W0=new Worker(); return *W0; }
+void forAll(void(*f)(Worker&)){ f(W()); for(size_t i=0;i<HW.size();i++) f(*HW[i]); }
 }// anon
 
-void init(){memset(CODE,0,sizeof CODE);const char*CH="RNBAKCP";for(int t=1;t<=7;t++){CODE[(int)CH[t-1]]=t;CODE[(int)CH[t-1]+32]=8+t;}memset(TT,0,sizeof TT);age=0;memset(HT,0,sizeof HT);memset(KL,0,sizeof KL);ecClear();OPA=OPB=0;}
-void setFlags(int nd,int x,int open,int xs){bool ch=false;if(nd>=0)ND=nd;if(x>=0&&x!=XON){XON=x;ch=true;}if(open>=0&&open!=OPEN_ON){OPEN_ON=open;ch=true;}if(xs>=0&&xs!=XS){XS=xs;ch=true;}if(ch)ecClear();}
-void ttClear(){memset(TT,0,sizeof TT);age=0;}
-void clearHeur(){memset(HT,0,sizeof HT);memset(KL,0,sizeof KL);}
+void init(){
+  memset(CODE,0,sizeof CODE);const char*CH="RNBAKCP";for(int t=1;t<=7;t++){CODE[(int)CH[t-1]]=t;CODE[(int)CH[t-1]+32]=8+t;}
+  ttWipe();age=0;
+  forAll([](Worker&w){w.clearHeurW();w.ecClear();w.OPA=w.OPB=0;});}
+void setFlags(int nd,int x,int open,int xs){bool ch=false;if(nd>=0)ND=nd;if(x>=0&&x!=XON){XON=x;ch=true;}if(open>=0&&open!=OPEN_ON){OPEN_ON=open;ch=true;}if(xs>=0&&xs!=XS){XS=xs;ch=true;}if(ch)forAll([](Worker&w){w.ecClear();});}
+void ttClear(){ttWipe();age=0;}
+void clearHeur(){forAll([](Worker&w){w.clearHeurW();});}
 void stop(){g_stop.store(true);}
+void setThreads(int n){g_threads=n<1?1:n>16?16:n;}
+int  getThreads(){return g_threads;}
+void setTrace(void(*cb)(int,double,double,double)){g_trace=cb;}
 
 Result search(const char*bd,bool red,const int*moves,const int*pen,int n,int maxD,int capMs,int d0,int hmv,double hsc,int ply,const Rep*rep){
-  g_stop.store(false);ctx(ply,rep);setup(bd,red);rootInit(capMs);
-  std::vector<int> rmv(n),rsv(n),rpv(n);int*rm=rmv.data(),*rs=rsv.data(),*rp=rpv.data();
-  for(int i=0;i<n;i++){rm[i]=moves[i];rp[i]=pen?pen[i]:0;int f=rm[i]&127,t=rm[i]>>7,pc=B[f],cp=B[t];
-    rs[i]=cp?100000+VALN[cp&7]*10-VALN[pc&7]:i32(PSTv[pc*90+t]-PSTv[pc*90+f]+CEN[t]);}
-  for(int i=1;i<n;i++){int m=rm[i],sc=rs[i],p=rp[i];int j=i-1;while(j>=0&&rs[j]<sc){rm[j+1]=rm[j];rs[j+1]=rs[j];rp[j+1]=rp[j];j--;}rm[j+1]=m;rs[j+1]=sc;rp[j+1]=p;}
-  bool hF=false;
-  if(hmv){int hi=-1;for(int i=0;i<n;i++)if(rm[i]==hmv){hi=i;hF=true;break;}
-    if(hi>0){int m=rm[hi],p=rp[hi];for(int j=hi;j>0;j--){rm[j]=rm[j-1];rs[j]=rs[j-1];rp[j]=rp[j-1];}rm[0]=m;rs[0]=2000000;rp[0]=p;}else if(hi==0)rs[0]=2000000;}
-  int bestM=n?rm[0]:0,doneD=0;double bestS=0,prev=(hF?hsc:0);
-  if(n==1){return Result{rm[0],0,0,0,true};}
-  for(int d=(d0>1&&hF?std::max(1,d0-3):1);d<=maxD;d++){
-    int64_t el=nowMs()-T0;
-    if(d>2&&el>CAP*0.85)break;
-    double al=-INF,be=INF;
-    if(d>=5){al=prev-35;be=prev+35;}
-    bool finished=false,okPart=false;double itBest=-INF;int itBM=0;
-    for(int att2=0;att2<4;att2++){
-      double a=al;itBest=-INF;itBM=0;bool failHigh=false,firstDone=false;
-      for(int i=0;i<n;i++){
-        int m=rm[i],t=m>>7,cp=B[t];double pn=rp[i];
-        mk(m,0);
-        if(inChk(STM^1)){um(m,0);rs[i]=-INF;continue;}
-        bool gc=inChk(STM);
-        capf=cp?1:0;
-        double v;
-        if(!firstDone){v=-ns(d-1,-(be+pn),-(a+pn),1,true,gc,0)-pn;}
-        else{v=-ns(d-1,-(a+pn)-1,-(a+pn),1,true,gc,0)-pn;if(!ABORT&&v>a+1e-6){capf=cp?1:0;v=-ns(d-1,-(be+pn),-(a+pn),1,true,gc,0)-pn;}}
-        um(m,0);
-        if(ABORT)break;
-        firstDone=true;rs[i]=i32(v);
-        if(v>itBest+1e-6){itBest=v;itBM=m;}
-        if(v>a+1e-6){a=v;if(a>=be){failHigh=true;break;}}}
-      if(ABORT){okPart=firstDone&&itBM!=0&&itBest>al;break;}
-      if(itBest<=al&&al>-INF){al=-INF;continue;}
-      if(failHigh||(itBest>=be&&be<INF)){be=INF;continue;}
-      finished=true;break;}
-    if(ABORT){if(okPart){bestM=itBM;bestS=itBest;}break;}
-    if(!finished)break;
-    bestM=itBM;bestS=itBest;prev=itBest;doneD=d;
-    int bi=-1;for(int i=0;i<n;i++)if(rm[i]==itBM){bi=i;break;}
-    if(bi>0){int m=rm[bi],p=rp[bi];for(int j=bi;j>0;j--){rm[j]=rm[j-1];rs[j]=rs[j-1];rp[j]=rp[j-1];}rm[0]=m;rs[0]=2000000;rp[0]=p;}
-    else if(bi==0){rs[0]=2000000;}
-    for(int i=1;i<n;i++){if(rs[i]>=2000000)rs[i]=1999999;}
-    if(bestS>MV-200)break;}
-  return Result{bestM,doneD,bestS,(double)NC,false};}
+  g_stop.store(false);g_hstop.store(false);
+  if(!ND)age=(age+1)&31;                    // tang truoc khi tao luong => cac luong chi doc
+  int T=n<2?1:g_threads;
+  while((int)HW.size()<T-1)HW.push_back(new Worker());
+  Worker::RootIn I{bd,red,moves,pen,n,maxD,capMs,d0,hmv,hsc,ply,rep,nowMs()};
+  std::vector<Worker::RootOut> outs(T);
+  std::vector<std::thread> th;
+  for(int h=1;h<T;h++){Worker*w=HW[h-1];Worker::RootOut*o=&outs[h];th.emplace_back([w,&I,h,o]{w->runRoot(I,h,*o);});}
+  W().runRoot(I,0,outs[0]);
+  g_hstop.store(true);
+  for(size_t i=0;i<th.size();i++)th[i].join();
+  Worker::RootOut best=outs[0];double nodes=outs[0].nodes;
+  for(int h=1;h<T;h++){nodes+=outs[h].nodes;if(outs[h].bestM&&outs[h].doneD>best.doneD)best=outs[h];}
+  return Result{best.bestM,best.doneD,best.bestS,nodes,best.only};}
 
-bool moveSafe(const char*bd,bool red,int mvI,int capMs,int ply,const Rep*rep){
-  g_stop.store(false);ctx(ply,rep);setup(bd,red);rootInit(capMs);
-  const int D=4;const double T=100;
-  auto sOf=[&](int m,double al,double be,bool&ok)->double{int t=m>>7,cp=B[t];mk(m,0);if(inChk(STM^1)){um(m,0);ok=false;return 0;}bool gc=inChk(STM);capf=cp?1:0;double v=-ns(D-1,-be,-al,1,true,gc,0);um(m,0);ok=true;return v;};
-  bool ok;double sc=sOf(mvI,-INF,INF,ok);
-  if(ABORT||!ok)return true;
-  int n=gen(0,false);std::vector<int> list(MVS,MVS+n);
-  for(int m:list){if(m==mvI)continue;bool ok2;double v=sOf(m,sc+T-1,sc+T,ok2);if(ABORT)return true;if(ok2&&v>=sc+T)return false;}
-  return true;}
-int ponderMove(const char*bd,bool red,int mi){
-  setup(bd,red);mk(mi,0);int ti=ttFind(H1,H2);int pm=0;if(ti>=0)pm=TT[ti+2];int out=0;
-  if(pm){int n=gen(1,false),s=STM;for(int i=0;i<n;i++){if(MVS[MS+i]==pm){mk(pm,1);bool bad=inChk(s);um(pm,1);if(!bad)out=pm;break;}}}
-  um(mi,0);return out;}
-int legalMoves(const char*bd,bool red,int*out){setup(bd,red);int n=gen(0,false),s=STM,c=0;for(int i=0;i<n;i++){int m=MVS[i];mk(m,0);if(!inChk(s))out[c++]=m;um(m,0);}return c;}
-static uint64_t perftRec(int d,int ply){if(d==0)return 1;int n=gen(ply,false);uint64_t c=0;int s=STM;for(int i=0;i<n;i++){int m=MVS[ply*MS+i];mk(m,ply);if(!inChk(s))c+=perftRec(d-1,ply+1);um(m,ply);}return c;}
-uint64_t perft(const char*bd,bool red,int d){setup(bd,red);return perftRec(d,0);}
-double evalPos(const char*bd,bool red,int ply,int chk){g_ply=ply;setup(bd,red);setPly();return evS(chk<0?inChk(STM):chk!=0);}
-double evalRedAt(const char*bd,int ply){setup(bd,true);OPA=std::max(0.0,std::min(1.0,(22-ply)/22.0));OPB=std::max(0.0,std::min(1.0,(20-ply)/20.0));return evalRed();}
-void posInfo(const char*bd,bool red,int32_t*h1,int32_t*h2,int*chk){setup(bd,red);*h1=H1;*h2=H2;*chk=inChk(STM)?1:0;}
-double evalBase(const char*bd,bool red,int ply,int chk){g_ply=ply;setup(bd,red);setPly();int sv=XON;XON=0;double e=evS(chk<0?inChk(STM):chk!=0);XON=sv;return e;}
+bool moveSafe(const char*bd,bool red,int mvI,int capMs,int ply,const Rep*rep){g_stop.store(false);return W().moveSafeImpl(bd,red,mvI,capMs,ply,rep);}
+int ponderMove(const char*bd,bool red,int mi){return W().ponderMoveImpl(bd,red,mi);}
+int legalMoves(const char*bd,bool red,int*out){return W().legalImpl(bd,red,out);}
+uint64_t perft(const char*bd,bool red,int d){return W().perftImpl(bd,red,d);}
+double evalPos(const char*bd,bool red,int ply,int chk){return W().evalPosImpl(bd,red,ply,chk);}
+double evalRedAt(const char*bd,int ply){return W().evalRedAtImpl(bd,ply);}
+void posInfo(const char*bd,bool red,int32_t*h1,int32_t*h2,int*chk){W().posInfoImpl(bd,red,h1,h2,chk);}
+double evalBase(const char*bd,bool red,int ply,int chk){return W().evalBaseImpl(bd,red,ply,chk);}
 }// kami
