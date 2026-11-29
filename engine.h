@@ -14,6 +14,8 @@ struct Result { int mv; int d; double sc; double nodes; bool only; };
 void   init();
 void   setFlags(int nd, int x, int open, int xs);      // -1 = giu nguyen
 void   ttClear();
+bool   setHashMB(int mb);   // doi kich thuoc bang bam (MB, lam tron xuong luy thua 2); false neu dang tim kiem
+int    getHashMB();
 void   clearHeur();
 void   stop();
 void   setThreads(int n);   // so luong tim kiem (Lazy SMP). Mac dinh 1 (khop tung nut voi ban JS)
@@ -21,6 +23,8 @@ int    getThreads();
 void   setTrace(void (*cb)(int depth,double score,double ms,double nodes)); // goi sau moi do sau hoan tat (luong chinh)                                         // goi tu thread khac de dung search
 Result search(const char* b90, bool red, const int* moves, const int* pen, int n,
               int maxD, int capMs, int d0, int hmv, double hsc, int ply, const Rep* rep);
+void   resetStop();                                    // xoa co stop (truoc khi chay searchW)
+Result searchW(int wid, const char* b90, bool red, const int* moves, int n, int maxD, int capMs, int ply); // 1 luong, worker rieng wid=1..16
 bool   moveSafe(const char* b90, bool red, int mv, int capMs, int ply, const Rep* rep);
 int    ponderMove(const char* b90, bool red, int mv);  // 0 = khong co
 int    legalMoves(const char* b90, bool red, int* out);

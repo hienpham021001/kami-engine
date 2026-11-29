@@ -43,4 +43,12 @@ int main(int argc,char**argv){
     ttClear();clearHeur();setFlags(0,-1,-1,-1);Result a=search(p.b.c_str(),p.red,mv,nullptr,n,6,100000,0,0,0,p.ply,nullptr);
     ttClear();clearHeur();setFlags(0,-1,-1,-1);Result b=search(p.b.c_str(),p.red,mv,nullptr,n,6,100000,0,0,0,p.ply,nullptr);
     check(a.mv==b.mv&&a.nodes==b.nodes&&a.sc==b.sc,"1 luong: ket qua tai lap duoc");}
+  // ponder song song: 4 worker tim 4 the co khac nhau cung luc (chia se TT)
+  {setFlags(1,-1,-1,-1);ttClear();bool allok2=true;int W=4;std::vector<std::thread> th;std::vector<Result> rs(W);std::vector<std::vector<int>> mvs(W);
+   for(int round=0;round<12;round++){resetStop();th.clear();
+     for(int w=0;w<W;w++){const P&p=ps[(round+w)%ps.size()];int mv[200];int n=legalMoves(p.b.c_str(),p.red,mv);mvs[w].assign(mv,mv+n);}
+     for(int w=0;w<W;w++){th.emplace_back([&,w]{const P&p=ps[(round+w)%ps.size()];rs[w]=searchW(w+1,p.b.c_str(),p.red,mvs[w].data(),(int)mvs[w].size(),40,100,p.ply+1);});}
+     for(auto&x:th)x.join();
+     for(int w=0;w<W;w++){bool legal=false;for(int mvv:mvs[w])if(mvv==rs[w].mv)legal=true;if(!legal)allok2=false;}}
+   setFlags(0,-1,-1,-1);check(allok2,"ponder song song 4 worker: moi nuoc deu hop le");}
   printf(fails?"CO LOI %d\n":"TAT CA OK\n",fails);return fails?1:0;}

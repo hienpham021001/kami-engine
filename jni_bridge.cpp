@@ -32,6 +32,7 @@ JNIEXPORT void JNICALL Java_kami_engine_KamiEngine_nSetFlags(JNIEnv*,jclass,jint
 JNIEXPORT void JNICALL Java_kami_engine_KamiEngine_nTtClear(JNIEnv*,jclass){ std::lock_guard<std::mutex> l(g_mu); ttClear(); }
 JNIEXPORT void JNICALL Java_kami_engine_KamiEngine_nClearHeur(JNIEnv*,jclass){ std::lock_guard<std::mutex> l(g_mu); clearHeur(); }
 JNIEXPORT void JNICALL Java_kami_engine_KamiEngine_nStop(JNIEnv*,jclass){ stop(); }
+JNIEXPORT jboolean JNICALL Java_kami_engine_KamiEngine_nSetHashMB(JNIEnv*,jclass,jint mb){ std::lock_guard<std::mutex> l(g_mu); return setHashMB(mb)?JNI_TRUE:JNI_FALSE; }
 JNIEXPORT void JNICALL Java_kami_engine_KamiEngine_nSetThreads(JNIEnv*,jclass,jint n){ std::lock_guard<std::mutex> l(g_mu); setThreads(n); }
 
 // tra ve {mv, depth, score, nodes, only(0/1), ponderMv, ms}; null neu tham so sai
@@ -50,6 +51,16 @@ JNIEXPORT jdoubleArray JNICALL Java_kami_engine_KamiEngine_nSearch(JNIEnv*e,jcla
   double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
   double out[7]={(double)r.mv,(double)r.d,r.sc,r.nodes,r.only?1.0:0.0,(double)pm,ms};
   jdoubleArray arr=e->NewDoubleArray(7); e->SetDoubleArrayRegion(arr,0,7,out); return arr; }
+
+// ponder song song: moi goi chay tren 1 worker rieng (wid>=1), khong khoa g_mu
+JNIEXPORT jdoubleArray JNICALL Java_kami_engine_KamiEngine_nSearchW(JNIEnv*e,jclass,jint wid,jstring board,jboolean red,jintArray moves,jint maxD,jint capMs,jint ply){
+  Str b(e,board); if(!b.ok||!moves) return nullptr;
+  int n=e->GetArrayLength(moves); if(n<=0||n>200) return nullptr;
+  std::vector<jint> mv(n); e->GetIntArrayRegion(moves,0,n,mv.data());
+  Result r=searchW(wid,b.c,red,(const int*)mv.data(),n,maxD,capMs,ply);
+  double out[4]={(double)r.mv,(double)r.d,r.sc,r.nodes};
+  jdoubleArray arr=e->NewDoubleArray(4); e->SetDoubleArrayRegion(arr,0,4,out); return arr; }
+JNIEXPORT void JNICALL Java_kami_engine_KamiEngine_nResetStop(JNIEnv*,jclass){ resetStop(); }
 
 JNIEXPORT jboolean JNICALL Java_kami_engine_KamiEngine_nMoveSafe(JNIEnv*e,jclass,jstring board,jboolean red,jint mv,jint capMs,jint ply,
     jint repN,jintArray rh,jintArray rh2,jbyteArray rch,jbyteArray rcp){

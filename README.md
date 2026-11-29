@@ -52,3 +52,17 @@ int fr=KamiEngine.fromRow(r.move), fc=KamiEngine.fromCol(r.move), tr=KamiEngine.
 - Java: `KamiEngine.setThreads()`, `defaultThreads()` = min(4, so nhan - 1); ponder chi dung mot nua so luong.
 - Kiem thu: `mt_test.cpp` (hop le, stop() kip thoi, lap lai), da chay sach duoi ThreadSanitizer va ASAN; 1 luong van khop JS.
 - Thoi gian moi muc: 8/10/12/14 giay; log hien thi `do sau/giay` (vd 14/8s).
+
+
+## Cap nhat (v4)
+- Ponder song song: `searchW(wid,...)` (worker rieng, 1 luong, chia se TT). So worker ponder = min(4, so nhan / 2); moi worker tim 1 ung vien
+  (worker 1 luon la nuoc du doan chinh, cac worker con lai luan phien). Nuoc di that van dung Lazy SMP (min(4, so nhan - 1) luong).
+- Log: `do sau 17/14s . So luong: 4 . diem +441` (thoi gian la thoi gian that da dung).
+- Sua loi: doi che do khi AI dang nghi -> nuoc sau van chay che do cu (doAI ghi de lai aiDepth luc nghi xong).
+
+
+## Cap nhat (v5) - ra soat cong nghe
+- TT cap phat luc chay, can theo cache line 64 byte, prefetch o make-move; `setHashMB()` (Java chon 64MB neu RAM >= 3.5GB, nguoc lai 32MB).
+- Luong ponder chay muc uu tien nice 8 (duoi giao dien, nhung chua den nguong 10 cua nhom nen Android).
+- Tao luong that bai khong con lam sap (tu giam so luong). `setHashMB` tu choi khi dang tim kiem.
+- Do tren may 1 nhan: TT 32->64MB: do sau 17->18 o 1/2 the (10s, 1 luong), toc do -3%. Prefetch+can hang: nhanh hon vai % (do nhieu).

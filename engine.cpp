@@ -7,6 +7,8 @@
 #include <vector>
 #include <thread>
 #include <memory>
+#include <mutex>
+#include <cstdlib>
 #include "tables.inc"
 
 namespace kami {
@@ -42,8 +44,18 @@ inline int64_t nowMs(){return std::chrono::duration_cast<std::chrono::millisecon
 #ifndef KAMI_TT_BITS
 #define KAMI_TT_BITS 21   // 2^21 muc x 16 byte = 32MB (ban JS goc: 20 bit = 16MB)
 #endif
-const int TTS=1<<KAMI_TT_BITS,TTM=TTS-1;
-std::atomic<int32_t> TT[TTS*4];
+// TT cap phat luc chay, can theo cache line 64 byte (moi cap muc 32 byte nam tron trong 1 dong cache); kich thuoc doi duoc bang setHashMB().
+int TTM=(1<<KAMI_TT_BITS)-1;
+std::atomic<int32_t>* TT=nullptr;
+std::atomic<int> g_active(0);        // so tim kiem dang chay (khong doi kich thuoc TT khi >0)
+bool ttAllocEntries(size_t E){
+  size_t bytes=E*16;void*p=nullptr;
+  if(posix_memalign(&p,64,bytes)!=0||!p)return false;
+  memset(p,0,bytes);
+  std::atomic<int32_t>*old=TT;TT=(std::atomic<int32_t>*)p;TTM=(int)(E-1);
+  if(old)free(old);
+  return true;}
+bool ttAllocMB(int mb){size_t E=1;size_t want=(size_t)(mb<1?1:mb)*65536;while(E*2<=want)E*=2;return ttAllocEntries(E);}
 inline int32_t TL(int i){return TT[i].load(std::memory_order_relaxed);}
 inline void TS(int i,int32_t v){TT[i].store(v,std::memory_order_relaxed);}
 bool ttProbe(int32_t h1,int32_t h2,int32_t&mv,int32_t&dat){
@@ -62,7 +74,7 @@ void ttStore(int32_t h1,int32_t h2,int d,int flag,double v,int mv){
   int32_t dat=(int32_t)((uint32_t)(i32(v)+50000)|(dd<<17)|((uint32_t)((flag+1)&7)<<24)|((uint32_t)age<<27));
   int32_t mvw=(mv||!same)?mv:oldmv;
   TS(k+2,mvw);TS(k+3,dat);TS(k+1,h2);TS(k,h1^mvw^dat);}
-void ttWipe(){for(int i=0;i<TTS*4;i++)TS(i,0);}
+void ttWipe(){if(TT)memset((void*)TT,0,(size_t)(TTM+1)*16);}
 
 // Ky nang bo qua do sau cho luong phu (Lazy SMP kieu Stockfish)
 const int SKS[20]={1,1,2,2,2,2,3,3,3,3,3,3,4,4,4,4,4,4,4,4},SKP[20]={0,1,0,1,2,3,0,1,2,3,4,5,0,1,2,3,4,5,6,7};
@@ -84,7 +96,8 @@ void mk(int m,int ply){
     int n=PN[o]-1,j=PI[t],last=PL[o*16+n];PL[o*16+j]=last;PI[last]=j;PN[o]=n;PCN[cp]--;}
   B[t]=pc;B[f]=0;int i=PI[f];PL[s*16+i]=t;PI[t]=i;
   if((pc&7)==5)kingSq[s]=t;
-  STM^=1;}
+  STM^=1;
+  __builtin_prefetch((const void*)&TT[(H1&TTM&~1)<<2]);}
 void um(int m,int ply){
   int f=m&127,t=m>>7,pc=B[t],cp=uCap[ply],s=pc>>3;
   B[f]=pc;B[t]=cp;
@@ -363,38 +376,55 @@ void ctx(int ply,const Rep*rep){
 };
 
 Worker* W0=nullptr;
-std::vector<Worker*> HW;           // luong phu (tao khi can)
+const int MAXHW=16;
+Worker* HWp[MAXHW]={};             // luong phu Lazy SMP / worker ponder (tao khi can, song suot tien trinh)
+std::mutex g_wmu;
+Worker* getHW(int i){ std::lock_guard<std::mutex> l(g_wmu); if(!HWp[i]) HWp[i]=new Worker(); return HWp[i]; }
 Worker& W(){ if(!W0) W0=new Worker(); return *W0; }
-void forAll(void(*f)(Worker&)){ f(W()); for(size_t i=0;i<HW.size();i++) f(*HW[i]); }
+void forAll(void(*f)(Worker&)){ f(W()); std::lock_guard<std::mutex> l(g_wmu); for(int i=0;i<MAXHW;i++) if(HWp[i]) f(*HWp[i]); }
 }// anon
 
 void init(){
   memset(CODE,0,sizeof CODE);const char*CH="RNBAKCP";for(int t=1;t<=7;t++){CODE[(int)CH[t-1]]=t;CODE[(int)CH[t-1]+32]=8+t;}
+  if(!TT)ttAllocEntries((size_t)TTM+1);
   ttWipe();age=0;
   forAll([](Worker&w){w.clearHeurW();w.ecClear();w.OPA=w.OPB=0;});}
 void setFlags(int nd,int x,int open,int xs){bool ch=false;if(nd>=0)ND=nd;if(x>=0&&x!=XON){XON=x;ch=true;}if(open>=0&&open!=OPEN_ON){OPEN_ON=open;ch=true;}if(xs>=0&&xs!=XS){XS=xs;ch=true;}if(ch)forAll([](Worker&w){w.ecClear();});}
 void ttClear(){ttWipe();age=0;}
+bool setHashMB(int mb){if(g_active.load()>0)return false;bool ok=ttAllocMB(mb);age=0;return ok;}
+int  getHashMB(){return (int)(((size_t)(TTM+1)*16)>>20);}
 void clearHeur(){forAll([](Worker&w){w.clearHeurW();});}
 void stop(){g_stop.store(true);}
 void setThreads(int n){g_threads=n<1?1:n>16?16:n;}
 int  getThreads(){return g_threads;}
 void setTrace(void(*cb)(int,double,double,double)){g_trace=cb;}
 
+struct ActiveGuard{ActiveGuard(){g_active++;}~ActiveGuard(){g_active--;}};
 Result search(const char*bd,bool red,const int*moves,const int*pen,int n,int maxD,int capMs,int d0,int hmv,double hsc,int ply,const Rep*rep){
-  g_stop.store(false);g_hstop.store(false);
+  ActiveGuard ag;g_stop.store(false);g_hstop.store(false);
   if(!ND)age=(age+1)&31;                    // tang truoc khi tao luong => cac luong chi doc
   int T=n<2?1:g_threads;
-  while((int)HW.size()<T-1)HW.push_back(new Worker());
   Worker::RootIn I{bd,red,moves,pen,n,maxD,capMs,d0,hmv,hsc,ply,rep,nowMs()};
   std::vector<Worker::RootOut> outs(T);
   std::vector<std::thread> th;
-  for(int h=1;h<T;h++){Worker*w=HW[h-1];Worker::RootOut*o=&outs[h];th.emplace_back([w,&I,h,o]{w->runRoot(I,h,*o);});}
+  for(int h=1;h<T;h++){Worker*w=getHW(h-1);Worker::RootOut*o=&outs[h];try{th.emplace_back([w,&I,h,o]{w->runRoot(I,h,*o);});}catch(...){break;}}
   W().runRoot(I,0,outs[0]);
   g_hstop.store(true);
   for(size_t i=0;i<th.size();i++)th[i].join();
   Worker::RootOut best=outs[0];double nodes=outs[0].nodes;
   for(int h=1;h<T;h++){nodes+=outs[h].nodes;if(outs[h].bestM&&outs[h].doneD>best.doneD)best=outs[h];}
   return Result{best.bestM,best.doneD,best.bestS,nodes,best.only};}
+
+void resetStop(){g_stop.store(false);}
+// Tim kiem 1 luong tren worker rieng (wid 1..16) - dung de ponder song song nhieu thế cờ khac nhau.
+// KHONG dung chung voi search() cung luc; khong tu dat lai co stop (goi resetStop() truoc khi chay).
+Result searchW(int wid,const char*bd,bool red,const int*moves,int n,int maxD,int capMs,int ply){
+  if(wid<1||wid>MAXHW||n<1) return Result{0,0,0,0,false};
+  ActiveGuard ag;
+  Worker*w=getHW(wid-1);
+  Worker::RootIn I{bd,red,moves,nullptr,n,maxD,capMs,0,0,0.0,ply,nullptr,nowMs()};
+  Worker::RootOut o;w->runRoot(I,0,o);
+  return Result{o.bestM,o.doneD,o.bestS,o.nodes,o.only};}
 
 bool moveSafe(const char*bd,bool red,int mvI,int capMs,int ply,const Rep*rep){g_stop.store(false);return W().moveSafeImpl(bd,red,mvI,capMs,ply,rep);}
 int ponderMove(const char*bd,bool red,int mi){return W().ponderMoveImpl(bd,red,mi);}
