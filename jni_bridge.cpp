@@ -33,6 +33,7 @@ JNIEXPORT void JNICALL Java_kami_engine_KamiEngine_nTtClear(JNIEnv*,jclass){ std
 JNIEXPORT void JNICALL Java_kami_engine_KamiEngine_nClearHeur(JNIEnv*,jclass){ std::lock_guard<std::mutex> l(g_mu); clearHeur(); }
 JNIEXPORT void JNICALL Java_kami_engine_KamiEngine_nStop(JNIEnv*,jclass){ stop(); }
 JNIEXPORT jboolean JNICALL Java_kami_engine_KamiEngine_nSetHashMB(JNIEnv*,jclass,jint mb){ std::lock_guard<std::mutex> l(g_mu); return setHashMB(mb)?JNI_TRUE:JNI_FALSE; }
+JNIEXPORT void JNICALL Java_kami_engine_KamiEngine_nSetPredict(JNIEnv*,jclass,jint on){ std::lock_guard<std::mutex> l(g_mu); setPredict(on); }
 JNIEXPORT void JNICALL Java_kami_engine_KamiEngine_nSetThreads(JNIEnv*,jclass,jint n){ std::lock_guard<std::mutex> l(g_mu); setThreads(n); }
 
 // tra ve {mv, depth, score, nodes, only(0/1), ponderMv, ms}; null neu tham so sai

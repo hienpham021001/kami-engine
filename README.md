@@ -66,3 +66,9 @@ int fr=KamiEngine.fromRow(r.move), fc=KamiEngine.fromCol(r.move), tr=KamiEngine.
 - Luong ponder chay muc uu tien nice 8 (duoi giao dien, nhung chua den nguong 10 cua nhom nen Android).
 - Tao luong that bai khong con lam sap (tu giam so luong). `setHashMB` tu choi khi dang tim kiem.
 - Do tren may 1 nhan: TT 32->64MB: do sau 17->18 o 1/2 the (10s, 1 luong), toc do -3%. Prefetch+can hang: nhanh hon vai % (do nhieu).
+
+
+## Cap nhat (v6)
+- `pondRound`: kiem tra lai `gen` ngay sau `resetStop()` (ponderCancel den dung luc resetStop lam mat co dung => chay nhat 200ms thua). Co bai test lam cham resetStop: ban cu loi, ban moi dat.
+- Quy tac du doan thoi gian cua ban 9_15 (`lastIt`): luong chinh khong bat dau do sau moi neu thoi gian da dung + 1.6 x do sau truoc > 90% CAP (chi khi CAP >= 1000ms). Bat/tat bang `KamiEngine.setPredict(boolean)`. Do tren may 1 nhan, 6 the x 3s: dung 2656ms thay vi 2976ms, do sau TB 14.8 thay vi 15.0.
+- `CoTuongKami-MAINACTIVITY-9_15-NATIVE.java`: nen 9_15 (SMP JS/SAB lam du phong) + engine native lam duong chinh. Khi .so nap duoc, bo qua duong nap co co lap COOP/COEP.

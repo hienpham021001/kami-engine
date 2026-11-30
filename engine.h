@@ -18,6 +18,7 @@ bool   setHashMB(int mb);   // doi kich thuoc bang bam (MB, lam tron xuong luy t
 int    getHashMB();
 void   clearHeur();
 void   stop();
+void   setPredict(int on);  // 1 = (mac dinh) khong bat dau do sau moi neu du doan khong kip CAP*0.9; 0 = chi dung quy tac 0.85
 void   setThreads(int n);   // so luong tim kiem (Lazy SMP). Mac dinh 1 (khop tung nut voi ban JS)
 int    getThreads();
 void   setTrace(void (*cb)(int depth,double score,double ms,double nodes)); // goi sau moi do sau hoan tat (luong chinh)                                         // goi tu thread khac de dung search

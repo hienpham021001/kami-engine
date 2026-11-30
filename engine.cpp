@@ -32,7 +32,7 @@ const int QMAXD=12,QRECD=5,QCHKD=6; const double QDELTA=120;
 // ---- trang thai dung chung giua cac luong
 std::atomic<bool> g_stop(false);    // dung tu ben ngoai (Java stop())
 std::atomic<bool> g_hstop(false);   // luong chinh xong => ra lenh dung cac luong phu
-int ND=0; int XON=1,OPEN_ON=1,XS=1; int8_t CODE[128];
+int ND=0; int XON=1,OPEN_ON=1,XS=1; int PRED=1; int8_t CODE[128];
 int age=0;
 int g_threads=1;
 void (*g_trace)(int,double,double,double)=nullptr;
@@ -312,11 +312,15 @@ void ctx(int ply,const Rep*rep){
     if(I.hmv){int hi=-1;for(int i=0;i<n;i++)if(rm[i]==I.hmv){hi=i;hF=true;break;}
       if(hi>0){int m=rm[hi],p=rp[hi];for(int j=hi;j>0;j--){rm[j]=rm[j-1];rs[j]=rs[j-1];rp[j]=rp[j-1];}rm[0]=m;rs[0]=2000000;rp[0]=p;}else if(hi==0)rs[0]=2000000;}
     int bestM=n?rm[0]:0,doneD=0;double bestS=0,prev=(hF?I.hsc:0);
+    int64_t lastIt=0;   // thoi gian do sau hoan tat gan nhat (du doan do sau ke tiep co kip khong)
     if(n==1){O.bestM=rm[0];O.doneD=0;O.bestS=0;O.nodes=0;O.only=true;return;}
     for(int d=(I.d0>1&&hF?std::max(1,I.d0-3):1);d<=maxD;d++){
       int64_t el=nowMs()-T0;
       if(d>2&&el>CAP*0.85)break;
+      // (lay tu ban 9_15) khong bat dau do sau moi neu du doan khong kip: thoi gian da dung + 1.6 x do sau truoc > 90% CAP
+      if(PRED&&idx==0&&CAP>=1000&&d>4&&lastIt>0&&el+lastIt*1.6>CAP*0.9)break;
       if(isHelper){int q=(idx-1)%20;if(((d+SKP[q])/SKS[q])%2)continue;}
+      int64_t itT=nowMs();
       double al=-INF,be=INF;
       if(d>=5){al=prev-35;be=prev+35;}
       bool finished=false,okPart=false;double itBest=-INF;int itBM=0;
@@ -342,7 +346,7 @@ void ctx(int ply,const Rep*rep){
         finished=true;break;}
       if(ABORT){if(okPart){bestM=itBM;bestS=itBest;}break;}
       if(!finished)break;
-      bestM=itBM;bestS=itBest;prev=itBest;doneD=d;
+      bestM=itBM;bestS=itBest;prev=itBest;doneD=d;lastIt=nowMs()-itT;
       if(idx==0&&g_trace)g_trace(d,itBest,(double)(nowMs()-T0),(double)NC);
       int bi=-1;for(int i=0;i<n;i++)if(rm[i]==itBM){bi=i;break;}
       if(bi>0){int m=rm[bi],p=rp[bi];for(int j=bi;j>0;j--){rm[j]=rm[j-1];rs[j]=rs[j-1];rp[j]=rp[j-1];}rm[0]=m;rs[0]=2000000;rp[0]=p;}
@@ -395,6 +399,7 @@ bool setHashMB(int mb){if(g_active.load()>0)return false;bool ok=ttAllocMB(mb);a
 int  getHashMB(){return (int)(((size_t)(TTM+1)*16)>>20);}
 void clearHeur(){forAll([](Worker&w){w.clearHeurW();});}
 void stop(){g_stop.store(true);}
+void setPredict(int on){PRED=on?1:0;}
 void setThreads(int n){g_threads=n<1?1:n>16?16:n;}
 int  getThreads(){return g_threads;}
 void setTrace(void(*cb)(int,double,double,double)){g_trace=cb;}
