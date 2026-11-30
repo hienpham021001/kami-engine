@@ -84,12 +84,24 @@ public final class KamiEngine {
     /** Diem tinh theo goc nhin DO (+ = Do hon), chk: -1 tu tinh, 0/1 ep. */
     public static double eval(String board, boolean red, int ply, int chk) { return ok ? nEval(board, red, ply, chk) : 0; }
     public static void stop() { if (ok) nStop(); }
+    public static void resetStop() { if (ok) nResetStop(); }
+    /** Tim 1 luong tren worker rieng wid>=1 (cho ponder song song). */
+    public static Result searchW(int wid, String board, boolean red, int[] moves, int maxDepth, int capMs, int ply) {
+        if (!ok) return null;
+        double[] r = nSearchW(wid, board, red, moves, maxDepth, capMs, ply);
+        if (r == null) return null;
+        Result o = new Result(); o.move = (int) r[0]; o.depth = (int) r[1]; o.score = r[2]; o.nodes = r[3]; return o;
+    }
     /** So luong tim kiem (Lazy SMP). 1 = nhu ban dau. Nen de khoang (so nhan - 1), toi da 4. */
     private static int searchThreads = 1, curThreads = -1;
     private static synchronized void applyThreads(int n) { if (ok && n != curThreads) { nSetThreads(n); curThreads = n; } }
     public static void setThreads(int n) { searchThreads = Math.max(1, n); applyThreads(searchThreads); }
     /** Dung du so luong cho nuoc di that (ponder chi dung mot nua de may do nong). */
     public static void useFullThreads() { applyThreads(searchThreads); }
+    /** Dat kich thuoc bang bam (MB, lam tron xuong luy thua 2). Goi 1 lan luc khoi dong, truoc khi tim kiem. */
+    public static boolean setHashMB(int mb) { return ok && nSetHashMB(mb); }
+    /** true (mac dinh): khong bat dau do sau moi neu du doan khong kip (thoi gian da dung + 1.6 x do sau truoc > 90% CAP). */
+    public static void setPredict(boolean on) { if (ok) nSetPredict(on ? 1 : 0); }
     /** Goi y mac dinh theo so nhan cua may. */
     public static int defaultThreads() { return Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 1)); }
     public static void clearHash() { if (ok) nTtClear(); }
@@ -204,7 +216,7 @@ public final class KamiEngine {
             for (int i = 0; i < leg.length; i++) { int m = leg[i]; if (m != pm && !banned(bn, m)) L.add(m); }
             if ((ca != null || pmB) && L.size() >= 2) {
                 setFlags(1, -1, -1, -1);
-                applyThreads(Math.max(1, searchThreads / 2));
+                applyThreads(ponderWorkers());
                 // tim them cac nuoc doi thu "kha di" nhat: moi lan 250ms/do sau 8, loai nuoc vua chon roi tim tiep
                 while (cands.size() < PONDER_N && L.size() >= 2) {
                     if (id != gen.get()) return;
@@ -220,41 +232,97 @@ public final class KamiEngine {
             }
         } catch (Throwable t) { return; }
         if (cands.isEmpty() || id != gen.get()) return;
-        pondSlice(id, ply, maxD);
+        pondRound(id, ply, maxD);
     }
 
-    // Moi lat 200ms; ung vien dau (nuoc du doan chinh) duoc nhieu thoi gian nhat,
-    // sau 3s thi cu 3 lat lai nhuong 1 lat cho cac ung vien con lai (luan phien).
-    private static void pondSlice(final int id, final int ply, final int maxD) {
+    /** So worker ponder chay song song: toi da 4 va khong qua mot nua so nhan (8 nhan -> 4, 4 nhan -> 2). 0 = tu dong. */
+    public static int ponderWorkersOverride = 0;
+    public static int ponderWorkers() {
+        if (ponderWorkersOverride > 0) return ponderWorkersOverride;
+        return Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
+    }
+    /** So luong tim kiem dung cho nuoc di that (de hien thi). */
+    public static int currentThreads() { return searchThreads; }
+
+    private static final java.util.concurrent.ExecutorService PW =
+        java.util.concurrent.Executors.newCachedThreadPool(new java.util.concurrent.ThreadFactory() {
+            public Thread newThread(final Runnable r) {
+                Thread t = new Thread(null, new Runnable() { public void run() {
+                    // nice 8 (< 10 de khong bi chuyen vao nhom nen cua Android): nhuong CPU cho giao dien khi tranh chap
+                    try { android.os.Process.setThreadPriority(8); } catch (Throwable e) { }
+                    r.run();
+                } }, "kami-ponder", 4L * 1024 * 1024);
+                t.setDaemon(true);
+                return t;
+            }
+        });
+    private static int pRot = 0;
+
+    // Moi VONG 200ms: cac worker ponder tim song song, moi worker 1 ung vien (1 luong).
+    //  - worker 1 luon la nuoc du doan chinh (ung vien dau);
+    //  - cac worker con lai luan phien qua cac ung vien con lai.
+    //  - chi co 1 worker: nuoc du doan chinh la chinh, sau 3s cu 3 vong nhuong 1 vong cho ung vien khac.
+    private static void pondRound(final int id, final int ply, final int maxD) {
         if (id != gen.get()) return;
         if (++pSlices > 260) return;
-        int k = 0, n = cands.size();
+        final int n = cands.size();
         if (n == 0) return;
-        if (n > 1 && pPT > 3000 && pSlices % 3 == 0) k = 1 + ((pSlices / 3) % (n - 1));
-        Cand c = cands.get(k);
-        if (c.done) {
-            c = null;
-            for (int z = 0; z < n; z++) if (!cands.get(z).done) { c = cands.get(z); break; }
-            if (c == null) return;
+        java.util.ArrayList<Cand> alive = new java.util.ArrayList<Cand>();
+        for (int i = 0; i < n; i++) if (!cands.get(i).done) alive.add(cands.get(i));
+        if (alive.isEmpty()) return;
+        int W = Math.max(1, Math.min(ponderWorkers(), alive.size()));
+        final java.util.ArrayList<Cand> pick = new java.util.ArrayList<Cand>();
+        if (W == 1) {
+            Cand c = alive.get(0);
+            if (n > 1 && pPT > 3000 && pSlices % 3 == 0) {
+                Cand want = cands.get(1 + ((pSlices / 3) % (n - 1)));
+                if (!want.done) c = want;
+            }
+            pick.add(c);
+        } else {
+            Cand first = alive.get(0);
+            pick.add(first);
+            java.util.ArrayList<Cand> others = new java.util.ArrayList<Cand>(alive);
+            others.remove(0);
+            for (int i = 0; i < W - 1 && !others.isEmpty(); i++) pick.add(others.get((pRot + i) % others.size()));
+            pRot += W - 1;
         }
+        final int m = pick.size();
+        final Result[] res = new Result[m];
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(m);
         long t0 = System.nanoTime();
-        Result r = null;
         try {
             setFlags(1, -1, -1, -1);
-            applyThreads(Math.max(1, searchThreads / 2));
-            r = search(c.board, c.red, c.all, null, maxD, 200, 0, 0, 0.0, ply + 1, null);
+            resetStop();
+            // ponderCancel() = gen++ roi stop(): neu no den truoc resetStop() thi co dung bi xoa; kiem tra lai gen o day de khong chay nhat 200ms thua
+            if (id != gen.get()) return;
+            for (int i = 0; i < m; i++) {
+                final int wi = i; final Cand c = pick.get(i);
+                PW.execute(new Runnable() { public void run() {
+                    try { res[wi] = searchW(wi + 1, c.board, c.red, c.all, maxD, 200, ply + 1); }
+                    catch (Throwable t) { }
+                    finally { latch.countDown(); }
+                } });
+            }
+            try { latch.await(); } catch (InterruptedException e) { }
         } catch (Throwable t) { return; }
         if (id != gen.get()) return;
         double dt = (System.nanoTime() - t0) / 1e6;
-        c.ms += dt; pPT += dt;
-        if (r != null && r.move != 0 && !r.only && r.depth >= c.bd) { c.bd = r.depth; c.bm = r.move; c.bs = r.score; }
-        if (r != null && (r.only || r.depth >= maxD)) c.done = true;
+        pPT += dt;
+        for (int i = 0; i < m; i++) {
+            Cand c = pick.get(i); Result r = res[i];
+            c.ms += dt;
+            if (r != null && r.move != 0 && !r.only && r.depth >= c.bd) { c.bd = r.depth; c.bm = r.move; c.bs = r.score; }
+            if (r != null && (r.only || r.depth >= maxD)) c.done = true;
+        }
         boolean all = true;
         for (int i = 0; i < cands.size(); i++) if (!cands.get(i).done) all = false;
         if (all) return;
-        submit(new Runnable() { public void run() { pondSlice(id, ply, maxD); } });
+        submit(new Runnable() { public void run() { pondRound(id, ply, maxD); } });
     }
 
+    private static native double[] nSearchW(int wid, String board, boolean red, int[] moves, int maxD, int capMs, int ply);
+    private static native void nResetStop();
     private static native long[] nPosInfo(String board, boolean red);
     private static native void nInit();
     private static native void nSetFlags(int nd, int x, int open, int xs);
@@ -262,6 +330,8 @@ public final class KamiEngine {
     private static native void nClearHeur();
     private static native void nStop();
     private static native void nSetThreads(int n);
+    private static native void nSetPredict(int on);
+    private static native boolean nSetHashMB(int mb);
     private static native double[] nSearch(String board, boolean red, int[] moves, int[] pen, int maxD, int capMs, int d0,
                                            int hmv, double hsc, int ply, int repN, int[] rh, int[] rh2, byte[] rch, byte[] rcp);
     private static native boolean nMoveSafe(String board, boolean red, int mv, int capMs, int ply,
