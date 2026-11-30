@@ -83,6 +83,8 @@ public final class KamiEngine {
     public static long perft(String board, boolean red, int depth) { return ok ? nPerft(board, red, depth) : -1; }
     /** Diem tinh theo goc nhin DO (+ = Do hon), chk: -1 tu tinh, 0/1 ep. */
     public static double eval(String board, boolean red, int ply, int chk) { return ok ? nEval(board, red, ply, chk) : 0; }
+    /** Diem tinh goc nhin Do (khong tinh chieu) - dung cho giao dien; khong bi chan khi dang tim nuoc. */
+    public static double evalRed(String board, int ply) { return ok ? nEvalRed(board, ply) : 0; }
     public static void stop() { if (ok) nStop(); }
     public static void resetStop() { if (ok) nResetStop(); }
     /** Tim 1 luong tren worker rieng wid>=1 (cho ponder song song). */
@@ -339,4 +341,5 @@ public final class KamiEngine {
     private static native int[] nLegal(String board, boolean red);
     private static native long nPerft(String board, boolean red, int d);
     private static native double nEval(String board, boolean red, int ply, int chk);
+    private static native double nEvalRed(String board, int ply);
 }
