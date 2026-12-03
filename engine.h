@@ -32,6 +32,10 @@ int    legalMoves(const char* b90, bool red, int* out);
 uint64_t perft(const char* b90, bool red, int d);
 double evalPos(const char* b90, bool red, int ply, int chk /*-1 = tu tinh*/);
 double evalRedAt(const char* b90, int ply);
+#ifdef KAMI_TUNE
+void setTune(const double* p, int n);
+int tuneCount();
+#endif
 double evalRedUtil(const char* b90, int ply);   // nhu evalRedAt nhung dung worker + khoa rieng: goi duoc luc dang tim kiem
 void   posInfo(const char* b90, bool red, int32_t* h1, int32_t* h2, int* chk); // hash + ben di dang bi chieu
 double evalBase(const char* b90, bool red, int ply, int chk);

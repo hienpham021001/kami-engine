@@ -11,6 +11,31 @@
 #include <cstdlib>
 #include "tables.inc"
 
+// ---- tham so chinh duoc (chi bat khi bien dich voi -DKAMI_TUNE; ban that khong dung, hieu nang va ket qua khong doi)
+#if defined(__has_include)
+#if __has_include("tuned_params.h") && !defined(KAMI_TUNE)
+#define KAMI_TUNE      // co tuned_params.h canh engine.cpp => tu bat trong so da chinh
+#define KAMI_BAKED
+#endif
+#endif
+#ifdef KAMI_TUNE
+#define KT_N 21
+static double TP[KT_N];
+static double EVEx[16],EVDx[16];
+static void tuneRebuild(){const int idx[8]={-1,0,1,5,4,-1,2,3};for(int c=0;c<16;c++){int t=c&7;EVEx[c]=EVEv[c];EVDx[c]=EVDv[c];if(t>=1&&t<=7&&idx[t]>=0){EVEx[c]=EVEv[c]*TP[idx[t]];EVDx[c]=EVDv[c]*TP[6];}}}
+#ifdef KAMI_BAKED
+#include "tuned_params.h"   // #define KAMI_BAKE_VALUES {21 so}
+static struct TuneInit{TuneInit(){const double b[KT_N]=KAMI_BAKE_VALUES;for(int i=0;i<KT_N;i++)TP[i]=b[i];tuneRebuild();}} tuneInit_;
+#else
+static struct TuneInit{TuneInit(){for(int i=0;i<KT_N;i++)TP[i]=1.0;tuneRebuild();}} tuneInit_;
+#endif
+#define TPV(i) (TP[i])
+#else
+#define EVEx EVEv
+#define EVDx EVDv
+#define TPV(i) 1.0
+#endif
+
 namespace kami {
 namespace {
 const int MV=49000, INF=50000, MS=160, MAXP=100, MAXSPLY=64;
@@ -92,7 +117,7 @@ void mk(int m,int ply){
   uCap[ply]=cp;uH1[ply]=H1;uH2[ply]=H2;uMat[ply]=mat;uMatD[ply]=matD;uAtt[ply]=att;uMat2[ply]=mat2;
   H1^=Z1[pk+f]^Z1[pk+t]^ZS1;H2^=Z2[pk+f]^Z2[pk+t]^ZS2;
   mat+=sg*(PSTv[pk+t]-PSTv[pk+f]);mat2+=sg*(DPT[pk+t]-DPT[pk+f]);
-  if(cp!=0){int o=s^1,ck=cp*90,ct=cp&7;H1^=Z1[ck+t];H2^=Z2[ck+t];mat+=sg*(EVEv[cp]+PSTv[ck+t]);mat2+=sg*DPT[ck+t];matD+=sg*EVDv[cp];if(ct==1||ct==2||ct==6)att--;
+  if(cp!=0){int o=s^1,ck=cp*90,ct=cp&7;H1^=Z1[ck+t];H2^=Z2[ck+t];mat+=sg*(EVEx[cp]+PSTv[ck+t]);mat2+=sg*DPT[ck+t];matD+=sg*EVDx[cp];if(ct==1||ct==2||ct==6)att--;
     int n=PN[o]-1,j=PI[t],last=PL[o*16+n];PL[o*16+j]=last;PI[last]=j;PN[o]=n;PCN[cp]--;}
   B[t]=pc;B[f]=0;int i=PI[f];PL[s*16+i]=t;PI[t]=i;
   if((pc&7)==5)kingSq[s]=t;
@@ -141,25 +166,25 @@ double evalRed(){
   double mR=0,mN=0,mC=0; int nA0=0,nA1=0,ro=0,rsv=0,n0=0,n1=0,r0=0,r1=0,c1=0,c2=0,pr=0,p18=0,p19=0;
   for(int s=0;s<2;s++){int sg=s?-1:1,base=s*16,cnt=PN[s];
     for(int i=0;i<cnt;i++){int f=PL[base+i],t=B[f]&7;
-      if(t==1){int mr=mobR(f,s);mob+=sg*mr;mR+=sg*mr;
-        if(XON){int col=f%9;bool any=false,own=false;for(int q=col;q<90;q+=9){int p=B[q];if((p&7)==7){any=true;if((p>>3)==s)own=true;}}x+=sg*(!any?14:(!own?6:0));if(!any)ro+=sg;else if(!own)rsv+=sg;
+      if(t==1){int mr=mobR(f,s);mob+=sg*mr*TPV(7);mR+=sg*mr;
+        if(XON){int col=f%9;bool any=false,own=false;for(int q=col;q<90;q+=9){int p=B[q];if((p&7)==7){any=true;if((p>>3)==s)own=true;}}x+=sg*(!any?14:(!own?6:0))*TPV(11);if(!any)ro+=sg;else if(!own)rsv+=sg;
           int rr=f/9;if(s==0?rr<=3:rr>=6){int cc=col;if(cc>=2&&cc<=6){if(s==0)nA0++;else nA1++;}}}}
-      else if(t==2){int m=mobN(f,s);mob+=sg*m;mN+=sg*m;
-        if(XON){if(m<=1){x-=sg*(m==0?22:12);if(m==0)n0-=sg;else n1-=sg;}int rr=f/9,cc=f%9;if(s==0?rr<=3:rr>=6){if(cc>=2&&cc<=6){if(s==0)nA0++;else nA1++;}}}}
-      else if(t==6){double mc=mobC(f,s)*cOpen;mob+=sg*mc;mC+=sg*mc;
+      else if(t==2){int m=mobN(f,s);mob+=sg*m*TPV(8);mN+=sg*m;
+        if(XON){if(m<=1){x-=sg*(m==0?22:12)*TPV(12);if(m==0)n0-=sg;else n1-=sg;}int rr=f/9,cc=f%9;if(s==0?rr<=3:rr>=6){if(cc>=2&&cc<=6){if(s==0)nA0++;else nA1++;}}}}
+      else if(t==6){double mc=mobC(f,s)*cOpen;mob+=sg*mc*TPV(9);mC+=sg*mc;
         if(XON){int rr=f/9,cc=f%9;if(s==0?rr<=3:rr>=6){if(cc>=2&&cc<=6){if(s==0)nA0++;else nA1++;}}}}
       else if(t==7){int rr=f/9,cc=f%9;if(s==0?rr<=4:rr>=5){p18+=sg;if(cc>=3&&cc<=5)p19+=sg;}}}}
-  sc+=(PCN[4]*25+PCN[3]*12)-(PCN[12]*25+PCN[11]*12);
+  sc+=TPV(16)*((PCN[4]*25+PCN[3]*12)-(PCN[12]*25+PCN[11]*12));
   if(XON){
     for(int k=0;k<2;k++){int ks=kingSq[k];if(ks<0)continue;int sg=k?1:-1,eb=(k^1)<<3,rk=eb+1,cn=eb+6,dd=k?2:3;int q=NXT[ks*4+dd],bl=0;
-      while(q>=0){int p=B[q];if(p!=0){if(p==rk){if(bl==0){x+=sg*45;r0+=sg;}else if(bl==1){x+=sg*18;r1+=sg;}break;}else if(p==cn){if(bl==1){x+=sg*26;c1+=sg;}else if(bl==2){x+=sg*10;c2+=sg;}break;}bl++;if(bl>2)break;}q=NXT[q*4+dd];}}
+      while(q>=0){int p=B[q];if(p!=0){if(p==rk){if(bl==0){x+=sg*45*TPV(13);r0+=sg;}else if(bl==1){x+=sg*18*TPV(13);r1+=sg;}break;}else if(p==cn){if(bl==1){x+=sg*26*TPV(13);c1+=sg;}else if(bl==2){x+=sg*10*TPV(13);c2+=sg;}break;}bl++;if(bl>2)break;}q=NXT[q*4+dd];}}
     int wkB=(2-PCN[12])*10+(2-PCN[11])*4,wkR=(2-PCN[4])*10+(2-PCN[3])*4;
-    x+=(nA0>=2?std::min(nA0,4)*wkB*0.6:nA0*wkB*0.25)-(nA1>=2?std::min(nA1,4)*wkR*0.6:nA1*wkR*0.25);
-    if(PCN[4]==2&&PCN[3]==2){x+=15;pr+=1;}if(PCN[12]==2&&PCN[11]==2){x-=15;pr-=1;}
-    sc+=x*XS;}
-  if(LATE){sc+=mat2+(STM==0?0.81:-0.81)+0.11*(PCN[1]-PCN[9])+0.22*(PCN[2]-PCN[10])+0.43*(PCN[6]-PCN[14])+2.29*(PCN[7]-PCN[15])+(-1.24)*(PCN[4]-PCN[12])+(-1.78)*(PCN[3]-PCN[11])+2.88*mR+3.44*mN+1.81*mC+0.18*ro+(-0.19)*rsv+(-0.02)*n0+0.2*n1+0*r0+(-0.03)*r1+0*c1+0.21*c2+(-0.91)*pr+0.69*p18+0.14*p19;}
+    x+=TPV(14)*((nA0>=2?std::min(nA0,4)*wkB*0.6:nA0*wkB*0.25)-(nA1>=2?std::min(nA1,4)*wkR*0.6:nA1*wkR*0.25));
+    if(PCN[4]==2&&PCN[3]==2){x+=15*TPV(15);pr+=1;}if(PCN[12]==2&&PCN[11]==2){x-=15*TPV(15);pr-=1;}
+    sc+=x*XS*TPV(10);}
+  if(LATE){sc+=mat2*TPV(19)+(STM==0?0.81:-0.81)+0.11*(PCN[1]-PCN[9])+0.22*(PCN[2]-PCN[10])+0.43*(PCN[6]-PCN[14])+2.29*(PCN[7]-PCN[15])+(-1.24)*(PCN[4]-PCN[12])+(-1.78)*(PCN[3]-PCN[11])+2.88*mR+3.44*mN+1.81*mC+0.18*ro+(-0.19)*rsv+(-0.02)*n0+0.2*n1+0*r0+(-0.03)*r1+0*c1+0.21*c2+(-0.91)*pr+0.69*p18+0.14*p19;}
   if(OPEN_ON&&(OPA>0||OPB>0))sc+=openTerms();
-  sc+=-120*(PCN[1]-PCN[9])+-80*(PCN[2]-PCN[10])+-40*(PCN[6]-PCN[14])+-30*(PCN[3]-PCN[11])+-40*(PCN[4]-PCN[12])+-30*(PCN[7]-PCN[15])+10*p18+5*(STM==0?1:-1);
+  sc+=TPV(17)*(-120*(PCN[1]-PCN[9])+-80*(PCN[2]-PCN[10])+-40*(PCN[6]-PCN[14])+-30*(PCN[3]-PCN[11])+-40*(PCN[4]-PCN[12])+-30*(PCN[7]-PCN[15]))+10*p18*TPV(18)+5*(STM==0?1:-1)*TPV(20);
   double fin=sc+mob*(0.22+0.28*(1-OPA));
   if(OPA==0&&OPB==0){int ra=PCN[1]+PCN[2]+PCN[6],ba=PCN[9]+PCN[10]+PCN[14];if(fin>0&&ra==0)fin*=0.3;else if(fin<0&&ba==0)fin*=0.3;}
   return fin;}
@@ -284,7 +309,7 @@ void setup(const char*bd,bool red){
   for(int sq=0;sq<90;sq++){unsigned char ch=(unsigned char)bd[sq];int code=CODE[ch&127];if(code==0)continue;int s=code>>3,t=code&7;
     B[sq]=code;PL[s*16+PN[s]]=sq;PI[sq]=PN[s];PN[s]++;PCN[code]++;
     H1^=Z1[code*90+sq];H2^=Z2[code*90+sq];
-    double sg=s?-1:1;mat+=sg*(EVEv[code]+PSTv[code*90+sq]);mat2+=sg*DPT[code*90+sq];matD+=sg*EVDv[code];
+    double sg=s?-1:1;mat+=sg*(EVEx[code]+PSTv[code*90+sq]);mat2+=sg*DPT[code*90+sq];matD+=sg*EVDx[code];
     if(t==1||t==2||t==6)att++;
     if(t==5)kingSq[s]=sq;}}
 void setPly(){double na=std::max(0.0,std::min(1.0,(22-g_ply)/22.0)),nb=std::max(0.0,std::min(1.0,(20-g_ply)/20.0));if(na!=OPA||nb!=OPB){OPA=na;OPB=nb;ecClear();}}
@@ -396,6 +421,10 @@ void init(){
   forAll([](Worker&w){w.clearHeurW();w.ecClear();w.OPA=w.OPB=0;});}
 void setFlags(int nd,int x,int open,int xs){bool ch=false;if(nd>=0)ND=nd;if(x>=0&&x!=XON){XON=x;ch=true;}if(open>=0&&open!=OPEN_ON){OPEN_ON=open;ch=true;}if(xs>=0&&xs!=XS){XS=xs;ch=true;}if(ch)forAll([](Worker&w){w.ecClear();});}
 void ttClear(){ttWipe();age=0;}
+#ifdef KAMI_TUNE
+void setTune(const double*p,int n){for(int i=0;i<KT_N;i++)TP[i]=(i<n)?p[i]:1.0;tuneRebuild();forAll([](Worker&w){w.ecClear();});}
+int tuneCount(){return KT_N;}
+#endif
 bool setHashMB(int mb){if(g_active.load()>0)return false;bool ok=ttAllocMB(mb);age=0;return ok;}
 int  getHashMB(){return (int)(((size_t)(TTM+1)*16)>>20);}
 void clearHeur(){forAll([](Worker&w){w.clearHeurW();});}
