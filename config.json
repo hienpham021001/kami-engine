@@ -1,0 +1,17 @@
+{
+  "games": 2,
+  "depth": 15,
+  "movetime_ms": 3000,
+  "limit_mode": "first",
+  "threads": 1,
+  "hash_mb": 128,
+  "parallel": 0,
+  "swap_colors": true,
+  "random_opening": { "plies": 8, "multipv": 5, "window_cp": 60, "stop_if_cp": 300, "depth": 10, "movetime_ms": 1000 },
+  "max_plies": 300,
+  "no_capture_draw_plies": 120,
+  "adjudicate": { "enabled": true, "win_cp": 1000, "plies": 8, "min_plies": 40, "in_book": true },
+  "seed": 20260101,
+  "sideA": {},
+  "sideB": {}
+}

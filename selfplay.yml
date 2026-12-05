@@ -1,0 +1,124 @@
+name: Xiangqi self-play (Pikafish vs Pikafish)
+
+on:
+  workflow_dispatch:
+    inputs:
+      games:
+        description: "Tổng số ván (thử trước: 2)"
+        default: "2"
+      shards:
+        description: "Số máy chạy song song, từ 1 đến 20"
+        default: "1"
+      depth:
+        description: "Độ sâu mỗi nước"
+        default: "15"
+      movetime_ms:
+        description: "Thời gian tối đa mỗi nước, mili giây (0 = không giới hạn)"
+        default: "3000"
+      random_plies:
+        description: "Số nước đầu đi ngẫu nhiên có kiểm soát để các ván khác nhau (0 = tắt)"
+        default: "8"
+      max_plies:
+        description: "Số nước tối đa mỗi ván"
+        default: "300"
+      commit_results:
+        description: "Lưu kết quả vào thư mục games/ của repo (true hoặc false)"
+        default: "true"
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      count: ${{ steps.m.outputs.count }}
+    steps:
+      - id: m
+        env:
+          SHARDS: ${{ inputs.shards }}
+        run: |
+          n="$SHARDS"
+          case "$n" in ''|*[!0-9]*) n=1;; esac
+          [ "$n" -gt 20 ] && n=20
+          [ "$n" -lt 1 ] && n=1
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+          echo "matrix=$(seq -s, 1 "$n" | sed 's/^/[/;s/$/]/')" >> "$GITHUB_OUTPUT"
+
+  play:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Cài công cụ giải nén
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq p7zip-full unzip
+      - name: Tải và cài Pikafish
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node selfplay.js --install-engine --dest engine
+      - name: Chạy các ván
+        env:
+          GAMES: ${{ inputs.games }}
+          DEPTH: ${{ inputs.depth }}
+          MOVETIME: ${{ inputs.movetime_ms }}
+          RANDOM_PLIES: ${{ inputs.random_plies }}
+          MAX_PLIES: ${{ inputs.max_plies }}
+          COUNT: ${{ needs.plan.outputs.count }}
+        run: |
+          node selfplay.js --config config.json --engine engine/pikafish \
+            --games "$GAMES" --depth "$DEPTH" --movetime "$MOVETIME" \
+            --random_plies "$RANDOM_PLIES" --max_plies "$MAX_PLIES" \
+            --seed "${{ github.run_id }}" \
+            --shard "${{ matrix.shard }}" --shards "$COUNT" --out results
+      - name: Ghi tóm tắt
+        if: always()
+        run: |
+          { echo '```'; cat results/shard-*/summary.txt 2>/dev/null || echo "Chưa có kết quả"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-shard-${{ matrix.shard }}
+          path: results/
+          if-no-files-found: ignore
+
+  merge:
+    needs: [plan, play]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: results-shard-*
+          path: collected
+      - name: Gộp kết quả các máy
+        run: |
+          node selfplay.js --merge collected --out final --config config.json
+          { echo '```'; cat final/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Lưu kết quả vào repo
+        if: ${{ inputs.commit_results == 'true' }}
+        run: |
+          d="games/run-${{ github.run_number }}"
+          mkdir -p "$d"
+          cp final/book_algebraic.txt final/book_coordinate.txt final/summary.txt final/games_all.jsonl "$d"/ 2>/dev/null || true
+          git config user.name "selfplay-bot"
+          git config user.email "selfplay-bot@users.noreply.github.com"
+          git add games
+          git commit -m "Kết quả đấu lần ${{ github.run_number }}" || exit 0
+          git push
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ket-qua-cuoi-cung
+          path: final/
