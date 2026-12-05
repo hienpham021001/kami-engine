@@ -1,0 +1,8 @@
+=== KẾT QUẢ ĐẤU PIKAFISH - PIKAFISH ===
+Engine: Pikafish 2026-09-06
+Tổng số ván: 1000 (lỗi: 0, ván khác nhau hoàn toàn: 1000)
+Đỏ thắng: 108 | Đen thắng: 11 | Hòa: 881 (88.1%)
+Ván phân thắng bại (đưa vào file nhập BOOK): 119
+Bên A thắng: 54 | Bên B thắng: 65 | điểm bên A: 49.5% | chênh Elo A-B: -4
+Số nước trung bình: 213.1 | độ sâu trung bình: 14.7 | giây/ván: 18.4
+Lý do kết thúc: repetition=470, max-plies=202, no-capture=209, adjudicated=119
